@@ -54,15 +54,18 @@ const killProcess = (p) => {
 // handler only serves registered internal tunnels, so none of those can
 // reach anything else. ffmpeg only reads `http_proxy` and `no_proxy`.
 const getEnvironment = () => {
-    const environment = {
-        ...process.env,
+    // names are compared case-insensitively, because that's how windows treats
+    // them: if HTTP_PROXY was left in, it would be used instead of http_proxy
+    const environment = Object.fromEntries(
+        Object.entries(process.env).filter(
+            ([ name ]) => !["http_proxy", "no_proxy"].includes(name.toLowerCase())
+        )
+    );
+
+    return {
+        ...environment,
         http_proxy: `http://127.0.0.1:${env.tunnelPort}`,
     };
-
-    delete environment.no_proxy;
-    delete environment.NO_PROXY;
-
-    return environment;
 }
 
 const getCommand = (args) => {

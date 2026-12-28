@@ -361,7 +361,9 @@ const encryptSegments = async (dir, playlist) => {
 }
 
 const testHlsRemux = async (t, { encrypt, playlistType, expectRequested }) => {
-    const dir = await mkdtemp(join(tmpdir(), "cobalt-hls-"));
+    // ffmpeg's hls muxer only looks for "/" when it decides where to put
+    // init.mp4, with backslashes it ends up in the current directory
+    const dir = (await mkdtemp(join(tmpdir(), "cobalt-hls-"))).replaceAll("\\", "/");
     t.after(() => rm(dir, { recursive: true, force: true }));
 
     // (ffmpeg-static 7.0.2 segfaults on hls with mpeg-ts segments,
@@ -372,8 +374,8 @@ const testHlsRemux = async (t, { encrypt, playlistType, expectRequested }) => {
         "-c:v", "libx264", "-g", "10", "-c:a", "aac",
         "-f", "hls", "-hls_time", "1", "-hls_playlist_type", "vod",
         "-hls_segment_type", "fmp4",
-        "-hls_segment_filename", join(dir, "seg%d.m4s"),
-        join(dir, "playlist.m3u8"),
+        "-hls_segment_filename", `${dir}/seg%d.m4s`,
+        `${dir}/playlist.m3u8`,
     ]);
     assert.equal(encode.status, 0, encode.stderr.toString());
 

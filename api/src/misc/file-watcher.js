@@ -1,5 +1,6 @@
 import { EventEmitter } from 'node:events';
 import * as fs from 'node:fs/promises';
+import { fileURLToPath } from 'node:url';
 
 export class FileWatcher extends EventEmitter {
     #path;
@@ -34,6 +35,12 @@ export class FileWatcher extends EventEmitter {
         const url = new URL(url_);
         if (url.protocol !== 'file:') {
             return;
+        }
+
+        // absolute windows paths (file:///C:/keys.json) have a slash before the
+        // drive letter that isn't a part of the path
+        if (process.platform === 'win32' && !url.host && /^\/[a-z]:/i.test(url.pathname)) {
+            return new this({ path: fileURLToPath(url) });
         }
 
         const pathname = url.pathname === '/' ? '' : url.pathname;
