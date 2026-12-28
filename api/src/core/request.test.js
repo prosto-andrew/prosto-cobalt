@@ -67,8 +67,56 @@ const posts = {
     },
 };
 
+// what instagram's pages know about a post. `embed` is all that the embed page
+// has, `page` is in the html of the post, `login` requires a session cookie
+const media = (name) => `http://media.test/instagram/${name}`;
+const cover = { is_video: true, video_url: null, display_url: media("cover") };
+const image = (name) => ({ image_versions2: { candidates: [{ url: media(name) }] } });
+const video = (name) => ({
+    media_type: 2, video_versions: [{ url: media(name) }], ...image("cover"),
+});
+const instagramPosts = {
+    reel: { embed: cover, page: video("reel") },
+    hidden: { embed: cover, login: video("hidden") },
+    // the embed page can't be parsed at all
+    broken: { login: video("broken") },
+    photo: { embed: { is_video: false, display_url: media("photo") } },
+    pagephoto: { page: { media_type: 1, ...image("pagephoto") } },
+    carousel: { page: { media_type: 8, carousel_media: [
+        { media_type: 1, ...image("first") }, video("second"),
+    ] } },
+};
+
+const serveInstagram = (req, res, pathname) => {
+    const [, name, embed ] = pathname.match(/^\/p\/(\w+)\/(embed)?/) ?? [];
+    const post = instagramPosts[name];
+    if (!post) return res.end("{}");
+
+    if (embed) {
+        if (!post.embed) return res.end("<html></html>");
+        const contextJSON = JSON.stringify({ gql_data: { shortcode_media: post.embed } });
+        return res.end(`"init",[],[${JSON.stringify({ contextJSON })}]],`);
+    }
+
+    const loggedIn = req.headers.cookie?.includes("sessionid=test-session");
+    if (loggedIn) instagramLogins.push(name);
+    const item = post.page ?? (loggedIn && post.login);
+    // other posts are on the page too, and must not be downloaded instead
+    const items = [{ code: "other", ...video("other") }];
+    if (item) items.push({ code: name, ...item });
+    res.end(`<script type="application/json" data-sjs>${JSON.stringify({ items })}</script>`);
+}
+const instagramLogins = [];
+
 const origin = http.createServer(async (req, res) => {
     const { pathname, searchParams } = new URL(req.url, "http://media.test");
+
+    if (pathname.startsWith("/instagram/")) {
+        return res.end(pathname.split("/").pop());
+    }
+    if (/^\/(p|api|graphql|ajax)\//.test(pathname)) {
+        return serveInstagram(req, res, pathname);
+    }
 
     if (pathname.startsWith("/xrpc/")) {
         const post = searchParams.get("uri").split("/").pop();
@@ -155,7 +203,8 @@ const startInstance = async (t, env = {}) => {
     await new Promise((resolve, reject) => {
         const onData = (data) => {
             output += data;
-            if (output.includes("api keys loaded")) resolve();
+            if (output.includes("api keys loaded")
+                && (!env.COOKIE_PATH || output.includes("cookies loaded"))) resolve();
             if (output.includes("Failed loading API keys")) reject(new Error(output));
         }
         instance.stdout.on("data", onData);
@@ -251,4 +300,55 @@ test("downloads with an outgoing proxy", async (t) => {
     assert.deepEqual(proxy.plain, []);
     assert.ok(proxy.connects.includes("media.test:80"), proxy.connects.join());
     await assertPlayable(video.body, "proxied.mp4");
+});
+
+const instagramRequest = (post) => async (name) => {
+    const result = await post({
+        url: `https://www.instagram.com/reel/${name}/`,
+        alwaysProxy: true,
+    });
+    if (result.status !== "tunnel") return result;
+    return {
+        filename: result.filename,
+        body: await fetch(result.url).then(r => r.text()),
+    };
+}
+
+test("instagram without an account", async (t) => {
+    const { post } = await startInstance(t);
+    const request = instagramRequest(post);
+
+    assert.deepEqual(await request("reel"), {
+        filename: "instagram_reel.mp4", body: "reel",
+    });
+    assert.deepEqual(await request("photo"), {
+        filename: "instagram_photo.jpg", body: "photo",
+    });
+    assert.deepEqual(await request("pagephoto"), {
+        filename: "instagram_pagephoto.jpg", body: "pagephoto",
+    });
+
+    const { status, picker } = await request("carousel");
+    assert.equal(status, "picker");
+    assert.deepEqual(picker.map(p => p.type), ["photo", "video"]);
+
+    // the cover of a video must not be passed off as the post
+    assert.equal((await request("hidden")).status, "error");
+});
+
+test("instagram logs in only when it has to", async (t) => {
+    const cookieFile = join(dir, "cookies.json");
+    await writeFile(cookieFile, JSON.stringify({
+        instagram: ["sessionid=test-session; csrftoken=test"],
+    }));
+    const { post } = await startInstance(t, { COOKIE_PATH: cookieFile });
+    const request = instagramRequest(post);
+
+    assert.equal((await request("reel")).body, "reel");
+    assert.deepEqual(instagramLogins, []);
+
+    assert.deepEqual(await request("hidden"), {
+        filename: "instagram_hidden.mp4", body: "hidden",
+    });
+    assert.equal((await request("broken")).body, "broken");
 });
