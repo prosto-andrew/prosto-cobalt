@@ -6,10 +6,11 @@
     },
     "pnpm": {
         "overrides": {
-            "ip-address": "^10.3.1",
-            "qs": "^6.16.0",
-            "body-parser@1": "^1.20.6",
-            "undici@6": "^6.28.0",
+            "ip-address": "^10.7.4",
+            "qs": "^6.16.1",
+            "body-parser@1": "^1.20.9",
+            "undici@6": "^6.29.1",
+            "proxy-addr@2": "^2.0.8",
             "@humanfs/node@0.16": "^0.16.8",
             "brace-expansion@1": "^1.1.21",
             "brace-expansion@5": "^5.0.12",
