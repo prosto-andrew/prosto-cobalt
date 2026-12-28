@@ -22,7 +22,17 @@ docker compose -f docker-compose.example.yml up -d --build
 
 api будет доступен только с этого компьютера: `http://127.0.0.1:9000/`.
 
-## вариант 2: без docker (node >= 18.17, pnpm)
+на windows docker desktop не обязателен: те же команды работают внутри wsl
+с docker engine, и адрес `http://127.0.0.1:9000/` открывается из windows.
+после `docker compose down` порт 9000 в windows освобождается с задержкой
+в несколько секунд.
+
+## вариант 2: без docker (node >= 24, pnpm)
+
+для node 24 и 26 модуль `isolated-vm` ставится готовой сборкой. более старым
+версиям node он не подходит, а более новым понадобится компилятор c++.
+
+### linux, macos
 
 ```sh
 git clone -b custom https://github.com/prosto-andrew/prosto-cobalt
@@ -37,6 +47,26 @@ API_URL=http://127.0.0.1:9000/ \
 API_KEY_URL=file://$PWD/../keys.json \
 node src/cobalt
 ```
+
+### windows (powershell)
+
+```powershell
+git clone -b custom https://github.com/prosto-andrew/prosto-cobalt
+cd prosto-cobalt
+pnpm install --frozen-lockfile
+
+# ключ сохраняется рядом с папкой репозитория, а не внутри неё
+node -e "const k=crypto.randomUUID();fs.writeFileSync('../keys.json',JSON.stringify({[k]:{name:'local',limit:'unlimited'}}));console.log('ваш ключ:',k)"
+
+$env:API_URL = 'http://127.0.0.1:9000/'
+$env:API_KEY_URL = ([Uri](Resolve-Path ..\keys.json).Path).AbsoluteUri
+cd api
+node src/cobalt
+```
+
+`API_KEY_URL` на windows — это полный адрес вида `file:///D:/папка/keys.json`
+(пробелы записываются как `%20`). не создавайте `keys.json` через `>` или
+`Out-File`: powershell 5 добавляет в начало файла bom, и ключи не прочитаются.
 
 ## проверка
 
@@ -53,6 +83,12 @@ curl -s http://127.0.0.1:9000/ -X POST \
   -d '{"url":"https://soundcloud.com/..."}'
 ```
 
+в powershell кавычки внутри `-d` нужно экранировать:
+
+```powershell
+curl.exe -s http://127.0.0.1:9000/ -H "Accept: application/json" -H "Content-Type: application/json" -H "Authorization: Api-Key $KEY" -d '{\"url\":\"https://soundcloud.com/...\"}'
+```
+
 ## веб-интерфейс (по желанию)
 
 ```sh
@@ -61,6 +97,8 @@ export WEB_DEFAULT_API=http://127.0.0.1:9000/   # нужен и для build, и
 pnpm run build
 pnpm exec vite preview --host 127.0.0.1 --port 5173
 ```
+
+в powershell вместо `export` — `$env:WEB_DEFAULT_API = 'http://127.0.0.1:9000/'`.
 
 `vite preview` работает только по **https** с самоподписанным сертификатом
 (плагин `@vitejs/plugin-basic-ssl`): откройте `https://127.0.0.1:5173/` и примите
