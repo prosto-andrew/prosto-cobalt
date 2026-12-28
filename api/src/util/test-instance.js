@@ -1,6 +1,6 @@
 // preloaded into a cobalt instance by core/request.test.js (node --import).
 // replaces only the parts that need the internet:
-// - bluesky's api and master playlists are served by a local server
+// - bluesky (api, master playlists) and instagram are served by a local server
 // - MEDIA_HOST resolves to a public address, but connects to that server
 // everything else (auth, tunnels, ssrf checks, ffmpeg) is left untouched.
 import dns from "node:dns";
@@ -19,7 +19,7 @@ const respond = (address, options, callback) => options.all
 const { fetch } = globalThis;
 globalThis.fetch = (url, options) => {
     const { hostname, pathname, search } = new URL(url);
-    if (!hostname.endsWith("bsky.app")) {
+    if (!hostname.endsWith("bsky.app") && !hostname.endsWith(".instagram.com")) {
         throw new Error(`unexpected request to ${hostname}`);
     }
     return fetch(`http://127.0.0.1:${origin}${pathname}${search}`, options);

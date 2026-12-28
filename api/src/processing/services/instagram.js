@@ -55,6 +55,33 @@ const getObjectFromEntries = (name, data) => {
     return obj && JSON.parse(obj);
 }
 
+// pages contain other posts too, so the shortcode has to match
+const findMedia = (object, id) => {
+    if (!object || typeof object !== 'object') return;
+
+    if (object.code === id
+        && (object.video_versions || object.carousel_media || object.image_versions2)) {
+        return object;
+    }
+
+    for (const value of Object.values(object)) {
+        const media = findMedia(value, id);
+        if (media) return media;
+    }
+}
+
+// instagram may say that a post is a video, but only include its cover
+const isMissingVideo = (media) => {
+    const items = media.carousel_media
+        || media.edge_sidecar_to_children?.edges?.map(e => e.node)
+        || [ media ];
+
+    return items.some(item =>
+        (item?.media_type === 2 && !item.video_versions?.length)
+        || (item?.is_video && !item.video_url)
+    );
+}
+
 export default function instagram(obj) {
     const dispatcher = obj.dispatcher;
 
@@ -151,6 +178,30 @@ export default function instagram(obj) {
         embedData = JSON.parse(embedData.contextJSON);
 
         return embedData;
+    }
+
+    // the html of the post page has the same media object as the mobile api
+    async function requestPage(id, cookie) {
+        const html = await fetch(`https://www.instagram.com/p/${id}/`, {
+            headers: {
+                ...embedHeaders,
+                ...(cookie && { cookie })
+            },
+            dispatcher
+        }).then(r => r.text());
+
+        const scripts = html.matchAll(
+            /<script type="application\/json"[^>]*>([^]*?)<\/script>/g
+        );
+
+        for (const [, json] of scripts) {
+            if (!json.includes('_versions')) continue;
+
+            try {
+                const media = findMedia(JSON.parse(json), id);
+                if (media) return media;
+            } catch {}
+        }
     }
 
     async function getGQLParams(id, cookie) {
@@ -413,50 +464,64 @@ export default function instagram(obj) {
         }
     }
 
+    const extractPost = (data, id, alwaysProxy) => data.gql_data
+        ? extractOldPost(data, id, alwaysProxy)
+        : extractNewPost(data, id, alwaysProxy);
+
     async function getPost(id, alwaysProxy) {
-        const hasData = (data) => data
-                                    && data.gql_data !== null
-                                    && data?.gql_data?.xdt_shortcode_media !== null;
-        let data, result;
-        try {
-            const cookie = getCookie('instagram');
+        const cookie = getCookie('instagram');
+        const token = getCookie('instagram_bearer')?.values()?.token;
 
-            const bearer = getCookie('instagram_bearer');
-            const token = bearer?.values()?.token;
-
-            // get media_id for mobile api, three methods
-            let media_id = await getMediaId(id);
-            if (!media_id && token) media_id = await getMediaId(id, { token });
-            if (!media_id && cookie) media_id = await getMediaId(id, { cookie });
-
-            // mobile api (bearer)
-            if (media_id && token) data = await requestMobileApi(media_id, { token });
-
-            // mobile api (no cookie, cookie)
-            if (media_id && !hasData(data)) data = await requestMobileApi(media_id);
-            if (media_id && cookie && !hasData(data)) data = await requestMobileApi(media_id, { cookie });
-
-            // html embed (no cookie, cookie)
-            if (!hasData(data)) data = await requestHTML(id);
-            if (!hasData(data) && cookie) data = await requestHTML(id, cookie);
-
-            // web app graphql api (no cookie, cookie)
-            if (!hasData(data)) data = await requestGQL(id);
-            if (!hasData(data) && cookie) data = await requestGQL(id, cookie);
-        } catch {}
-
-        if (!hasData(data)) {
-            return getErrorContext(id);
+        const mobileApi = async (auth) => {
+            const mediaId = await getMediaId(id) || (auth && await getMediaId(id, auth));
+            return mediaId && requestMobileApi(mediaId, auth);
         }
 
-        if (data?.gql_data) {
-            result = extractOldPost(data, id, alwaysProxy)
-        } else {
-            result = extractNewPost(data, id, alwaysProxy)
+        // an account is only used if the post isn't available without one
+        const methods = [
+            () => mobileApi(),
+            () => requestPage(id),
+            () => requestHTML(id),
+            () => requestGQL(id),
+            ...(token ? [
+                () => mobileApi({ token }),
+            ] : []),
+            ...(cookie ? [
+                () => mobileApi({ cookie }),
+                () => requestPage(id, cookie),
+                () => requestHTML(id, cookie),
+                () => requestGQL(id, cookie),
+            ] : []),
+        ];
+
+        let incompleteCarousel;
+        for (const method of methods) {
+            // one broken method must not prevent the next ones from running
+            const data = await method().catch(() => {});
+            const media = data?.gql_data
+                ? data.gql_data.shortcode_media || data.gql_data.xdt_shortcode_media
+                : data;
+
+            if (!media) continue;
+
+            if (isMissingVideo(media)) {
+                if (media.carousel_media || media.edge_sidecar_to_children) {
+                    incompleteCarousel ??= data;
+                }
+                continue;
+            }
+
+            const result = extractPost(data, id, alwaysProxy);
+            if (result) return result;
         }
 
-        if (result) return result;
-        return { error: "fetch.empty" }
+        // better than nothing: videos without a link are replaced with their covers
+        if (incompleteCarousel) {
+            const result = extractPost(incompleteCarousel, id, alwaysProxy);
+            if (result) return result;
+        }
+
+        return getErrorContext(id);
     }
 
     async function usernameToId(username, cookie) {
